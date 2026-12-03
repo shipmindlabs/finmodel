@@ -19,6 +19,7 @@ from finmodel.formula import (
     evaluate,
     parse,
 )
+from finmodel.loader import dump_statement, load_statement
 from finmodel.periods import (
     Carry,
     IdentityError,
@@ -80,8 +81,10 @@ __all__ = [
     "UnaryOp",
     "Value",
     "__version__",
+    "dump_statement",
     "evaluate",
     "formula_references",
+    "load_statement",
     "parse",
     "render_csv",
     "render_markdown",
