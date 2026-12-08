@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from decimal import ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal, DecimalException
 from typing import Any
 
+from finmodel.checks import Check
 from finmodel.formula import FormulaError, Rounding
+from finmodel.model import Model
+from finmodel.periods import Carry
 from finmodel.spec import Block, ComputedLine, InputLine, Node, SpecError, Statement
 
-__all__ = ["MAX_NESTING", "dump_statement", "load_statement"]
+__all__ = [
+    "MAX_NESTING",
+    "dump_model",
+    "dump_statement",
+    "load_model",
+    "load_statement",
+]
 
 # A spec may arrive from a file, so the nesting it may state is bounded: a
 # pathological tree is refused instead of exhausting the interpreter stack.
@@ -29,6 +38,9 @@ _KEYS = {
 
 _STATEMENT_KEYS = frozenset({"id", "label", "rounding", "children"})
 _ROUNDING_KEYS = frozenset({"digits", "mode"})
+_MODEL_KEYS = frozenset({"statement", "carries", "rollups", "checks"})
+_CARRY_KEYS = frozenset({"opening", "closing", "movement"})
+_CHECK_KEYS = frozenset({"id", "label", "left", "right", "tolerance"})
 
 
 def load_statement(data: Mapping[str, Any]) -> Statement:
@@ -51,6 +63,36 @@ def dump_statement(statement: Statement) -> dict[str, Any]:
     if statement.rounding is not None:
         data["rounding"] = _dump_rounding(statement.rounding)
     data["children"] = [_dump_node(child) for child in statement.children]
+    return data
+
+
+def load_model(data: Mapping[str, Any]) -> Model:
+    """Build a whole model from plain data: statement, carries, rollups, checks."""
+    if not isinstance(data, Mapping):
+        raise SpecError(f"a model must be a mapping, got {type(data).__name__}")
+    _refuse_unknown(data, _MODEL_KEYS, "model")
+    statement = data.get("statement")
+    if statement is None:
+        raise SpecError("a model must state its statement")
+    return Model(
+        statement=load_statement(statement),
+        carries=_carries(data.get("carries")),
+        rollups=_rollups(data.get("rollups")),
+        checks=_checks(data.get("checks")),
+    )
+
+
+def dump_model(model: Model) -> dict[str, Any]:
+    """The model as plain data, ready to be written to one file."""
+    data: dict[str, Any] = {"statement": dump_statement(model.statement)}
+    if model.carries:
+        data["carries"] = [_dump_carry(carry) for carry in model.carries]
+    if model.rollups:
+        data["rollups"] = {
+            line_id: str(rollup) for line_id, rollup in model.rollups.items()
+        }
+    if model.checks:
+        data["checks"] = [_dump_check(check) for check in model.checks]
     return data
 
 
@@ -85,6 +127,25 @@ def _dump_rounding(rounding: Rounding) -> dict[str, Any]:
     data: dict[str, Any] = {"digits": rounding.digits}
     if rounding.mode != ROUND_HALF_UP:
         data["mode"] = rounding.mode
+    return data
+
+
+def _dump_carry(carry: Carry) -> dict[str, Any]:
+    data: dict[str, Any] = {"opening": carry.opening, "closing": carry.closing}
+    if carry.movement is not None:
+        data["movement"] = carry.movement
+    return data
+
+
+def _dump_check(check: Check) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": check.id,
+        "label": check.label,
+        "left": check.left,
+        "right": check.right,
+    }
+    if check.tolerance != Decimal(0):
+        data["tolerance"] = str(check.tolerance)
     return data
 
 
@@ -152,6 +213,82 @@ def _unit(item: Mapping[str, Any], where: str) -> str | None:
     if unit is None or isinstance(unit, str):
         return unit
     raise SpecError(f"unit of {where} must be a string, got {unit!r}")
+
+
+def _carries(value: Any) -> tuple[Carry, ...]:
+    return tuple(
+        _carry(item, position) for position, item in enumerate(_listed(value, "carries"))
+    )
+
+
+def _carry(item: Any, position: int) -> Carry:
+    where = f"carry {position}"
+    if not isinstance(item, Mapping):
+        raise SpecError(f"{where} must be a mapping, got {type(item).__name__}")
+    _refuse_unknown(item, _CARRY_KEYS, where)
+    movement = item.get("movement")
+    if movement is not None and not isinstance(movement, str):
+        raise SpecError(f"movement of {where} must be a string, got {movement!r}")
+    return Carry(
+        opening=_text(item, "opening", where),
+        closing=_text(item, "closing", where),
+        movement=movement,
+    )
+
+
+def _rollups(value: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise SpecError(f"rollups of a model must be a mapping, got {value!r}")
+    rollups: dict[str, str] = {}
+    for line_id, rollup in value.items():
+        if not isinstance(line_id, str):
+            raise SpecError(f"a rollup must be stated for a line id, got {line_id!r}")
+        if not isinstance(rollup, str):
+            raise SpecError(f"rollup of {line_id!r} must be a string, got {rollup!r}")
+        rollups[line_id] = rollup
+    return rollups
+
+
+def _checks(value: Any) -> tuple[Check, ...]:
+    return tuple(
+        _check(item, position) for position, item in enumerate(_listed(value, "checks"))
+    )
+
+
+def _check(item: Any, position: int) -> Check:
+    at = f"check {position}"
+    if not isinstance(item, Mapping):
+        raise SpecError(f"{at} must be a mapping, got {type(item).__name__}")
+    where = _where("check", item, at)
+    _refuse_unknown(item, _CHECK_KEYS, where)
+    return Check(
+        id=_text(item, "id", where),
+        label=_text(item, "label", where),
+        left=_text(item, "left", where),
+        right=_text(item, "right", where),
+        tolerance=_tolerance(item.get("tolerance"), where),
+    )
+
+
+def _tolerance(value: Any, where: str) -> Decimal:
+    if value is None:
+        return Decimal(0)
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        raise SpecError(f"tolerance of {where} must be a number, got {value!r}")
+    try:
+        return Decimal(str(value))
+    except DecimalException:
+        raise SpecError(f"tolerance of {where} is not a number: {value!r}") from None
+
+
+def _listed(value: Any, where: str) -> tuple[Any, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Sequence):
+        raise SpecError(f"{where} of a model must be a list, got {value!r}")
+    return tuple(value)
 
 
 def _text(data: Mapping[str, Any], key: str, where: str) -> str:

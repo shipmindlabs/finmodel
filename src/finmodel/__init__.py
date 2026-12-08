@@ -19,7 +19,8 @@ from finmodel.formula import (
     evaluate,
     parse,
 )
-from finmodel.loader import dump_statement, load_statement
+from finmodel.loader import dump_model, dump_statement, load_model, load_statement
+from finmodel.model import Model
 from finmodel.periods import (
     Carry,
     IdentityError,
@@ -63,6 +64,7 @@ __all__ = [
     "IdentityError",
     "InputLine",
     "Line",
+    "Model",
     "Node",
     "NotApplicable",
     "Number",
@@ -81,9 +83,11 @@ __all__ = [
     "UnaryOp",
     "Value",
     "__version__",
+    "dump_model",
     "dump_statement",
     "evaluate",
     "formula_references",
+    "load_model",
     "load_statement",
     "parse",
     "render_csv",
