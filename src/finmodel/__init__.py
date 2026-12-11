@@ -43,6 +43,7 @@ from finmodel.spec import (
     Statement,
     formula_references,
 )
+from finmodel.workbook import Report, Workbook
 
 __all__ = [
     "FUNCTIONS",
@@ -72,6 +73,7 @@ __all__ = [
     "PeriodicModel",
     "Proof",
     "Reference",
+    "Report",
     "Results",
     "Rollup",
     "Rounding",
@@ -82,6 +84,7 @@ __all__ = [
     "Timeline",
     "UnaryOp",
     "Value",
+    "Workbook",
     "__version__",
     "dump_model",
     "dump_statement",
