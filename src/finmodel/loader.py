@@ -11,13 +11,16 @@ from finmodel.formula import FormulaError, Rounding
 from finmodel.model import Model
 from finmodel.periods import Carry
 from finmodel.spec import Block, ComputedLine, InputLine, Node, SpecError, Statement
+from finmodel.workbook import Workbook
 
 __all__ = [
     "MAX_NESTING",
     "dump_model",
     "dump_statement",
+    "dump_workbook",
     "load_model",
     "load_statement",
+    "load_workbook",
 ]
 
 # A spec may arrive from a file, so the nesting it may state is bounded: a
@@ -39,6 +42,7 @@ _KEYS = {
 _STATEMENT_KEYS = frozenset({"id", "label", "rounding", "children"})
 _ROUNDING_KEYS = frozenset({"digits", "mode"})
 _MODEL_KEYS = frozenset({"statement", "carries", "rollups", "checks"})
+_WORKBOOK_KEYS = frozenset({"models", "checks"})
 _CARRY_KEYS = frozenset({"opening", "closing", "movement"})
 _CHECK_KEYS = frozenset({"id", "label", "left", "right", "tolerance"})
 
@@ -94,6 +98,39 @@ def dump_model(model: Model) -> dict[str, Any]:
     if model.checks:
         data["checks"] = [_dump_check(check) for check in model.checks]
     return data
+
+
+def load_workbook(data: Mapping[str, Any]) -> Workbook:
+    """Build a workbook from plain data: the models, and the checks across them."""
+    if not isinstance(data, Mapping):
+        raise SpecError(f"a workbook must be a mapping, got {type(data).__name__}")
+    _refuse_unknown(data, _WORKBOOK_KEYS, "workbook")
+    return Workbook(
+        models=_models(data.get("models")),
+        checks=_checks(data.get("checks"), "a workbook"),
+    )
+
+
+def dump_workbook(workbook: Workbook) -> dict[str, Any]:
+    """The workbook as plain data: every model, and what ties them together."""
+    data: dict[str, Any] = {"models": [dump_model(model) for model in workbook.models]}
+    if workbook.checks:
+        data["checks"] = [_dump_check(check) for check in workbook.checks]
+    return data
+
+
+def _models(value: Any) -> tuple[Model, ...]:
+    if value is None:
+        raise SpecError("a workbook must state its models")
+    models: list[Model] = []
+    for position, item in enumerate(_listed(value, "models", "a workbook")):
+        if not isinstance(item, Mapping):
+            raise SpecError(
+                f"model {position} of a workbook must be a mapping, "
+                f"got {type(item).__name__}"
+            )
+        models.append(load_model(item))
+    return tuple(models)
 
 
 def _dump_node(node: Node) -> dict[str, Any]:
@@ -251,9 +288,10 @@ def _rollups(value: Any) -> dict[str, str]:
     return rollups
 
 
-def _checks(value: Any) -> tuple[Check, ...]:
+def _checks(value: Any, owner: str = "a model") -> tuple[Check, ...]:
     return tuple(
-        _check(item, position) for position, item in enumerate(_listed(value, "checks"))
+        _check(item, position)
+        for position, item in enumerate(_listed(value, "checks", owner))
     )
 
 
@@ -283,11 +321,11 @@ def _tolerance(value: Any, where: str) -> Decimal:
         raise SpecError(f"tolerance of {where} is not a number: {value!r}") from None
 
 
-def _listed(value: Any, where: str) -> tuple[Any, ...]:
+def _listed(value: Any, where: str, owner: str = "a model") -> tuple[Any, ...]:
     if value is None:
         return ()
     if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Sequence):
-        raise SpecError(f"{where} of a model must be a list, got {value!r}")
+        raise SpecError(f"{where} of {owner} must be a list, got {value!r}")
     return tuple(value)
 
 

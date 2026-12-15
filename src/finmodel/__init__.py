@@ -19,7 +19,14 @@ from finmodel.formula import (
     evaluate,
     parse,
 )
-from finmodel.loader import dump_model, dump_statement, load_model, load_statement
+from finmodel.loader import (
+    dump_model,
+    dump_statement,
+    dump_workbook,
+    load_model,
+    load_statement,
+    load_workbook,
+)
 from finmodel.model import Model
 from finmodel.periods import (
     Carry,
@@ -88,10 +95,12 @@ __all__ = [
     "__version__",
     "dump_model",
     "dump_statement",
+    "dump_workbook",
     "evaluate",
     "formula_references",
     "load_model",
     "load_statement",
+    "load_workbook",
     "parse",
     "render_csv",
     "render_markdown",
