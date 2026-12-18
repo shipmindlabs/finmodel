@@ -9,8 +9,8 @@ Pre-alpha. Statements can be declared and validated, formulas parse and
 evaluate over a closed table of functions, a single period computes with
 per-line rounding, twelve months roll into quarters and a year with balances
 carried across the boundaries, checks state what the numbers must agree on, and
-a computed statement renders to one table model with Markdown and CSV writers
-over it.
+a computed statement — or a whole report of several — renders to one table
+model with Markdown and CSV writers over it.
 
 ## Installation
 
@@ -637,6 +637,28 @@ quarters.columns
 A column that has no amount for a line is a `SpecError` naming both, as is a
 mapping that mixes periods with amounts: a table is either complete or refused,
 the same way a period is.
+
+### A whole report in one table
+
+Several statements computed over one timeline — the `Report` a `Workbook`
+returns — tabulate together. `tabulate_report` walks the statements in the
+order the workbook holds them, puts each under a header row carrying its label
+and nests its rows one level deeper, so every statement shares the columns and
+the writers are the same two functions. Columns default to every period the
+report computed; naming a few narrows the table to those. A row id that two
+statements would both show is a `SpecError` rather than a cell answering for
+the wrong line.
+
+```python
+from finmodel import render_markdown, tabulate_report
+
+table = tabulate_report(report, periods=["2026-Q1", "2026"])
+table.columns
+# ('2026-Q1', '2026')
+table.row("cash_flow").is_header
+# True
+print(render_markdown(table))
+```
 
 ## Errors
 

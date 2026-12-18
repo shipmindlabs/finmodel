@@ -5,22 +5,25 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from finmodel.formula import Amount, Value, to_amount
 from finmodel.periods import Period, Results
 from finmodel.spec import Block, InputLine, SpecError, Statement
+from finmodel.workbook import Report
 
 __all__ = [
     "AMOUNT_COLUMN",
     "BLOCK",
     "COMPUTED",
     "INPUT",
+    "REPORT_LABEL",
     "Row",
     "Table",
     "render_csv",
     "render_markdown",
     "tabulate",
+    "tabulate_report",
 ]
 
 BLOCK = "block"
@@ -28,6 +31,7 @@ INPUT = "input"
 COMPUTED = "computed"
 
 AMOUNT_COLUMN = "Amount"
+REPORT_LABEL = "Report"
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,53 @@ def tabulate(statement: Statement, results_or_amounts: Results | Mapping) -> Tab
             )
         )
     return Table(label=statement.label, columns=tuple(frames), rows=tuple(rows))
+
+
+def tabulate_report(
+    report: Report,
+    periods: Sequence[Period | str] | None = None,
+    label: str = REPORT_LABEL,
+) -> Table:
+    """Build one table over every statement of a report, each under its own header.
+
+    Statements keep the order the workbook holds them in; the rows of one sit a
+    level deeper than the header that names it. Columns are every period the
+    report computed, or the ones named.
+    """
+    timeline = report.timeline
+    spans = tuple(
+        report.periods
+        if periods is None
+        else (timeline.period(_column(period)) for period in periods)
+    )
+    if not spans:
+        raise SpecError("a report table must show at least one period")
+    rows: list[Row] = []
+    shown: dict[str, str] = {}
+    for statement in report.workbook.statements:
+        results = report.results(statement.id)
+        frames = {period.id: results[period] for period in spans}
+        header = Row(
+            id=statement.id,
+            label=statement.label,
+            depth=0,
+            kind=BLOCK,
+            amounts=(None,) * len(spans),
+        )
+        nested = (replace(row, depth=row.depth + 1) for row in tabulate(statement, frames).rows)
+        for row in (header, *nested):
+            owner = shown.get(row.id)
+            if owner is not None:
+                raise SpecError(
+                    f"row {row.id!r} is shown by both {owner!r} and {statement.id!r}"
+                )
+            shown[row.id] = statement.id
+            rows.append(row)
+    return Table(
+        label=label,
+        columns=tuple(period.id for period in spans),
+        rows=tuple(rows),
+    )
 
 
 def render_markdown(table: Table) -> str:
