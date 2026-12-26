@@ -34,9 +34,9 @@ parses every formula once, so the dependency graph and the order the lines must
 be evaluated in are known before a single number is supplied. The twelve months
 of a year are that one spec evaluated twelve times, not twelve copies of it.
 
-There is no file format of its own. A spec is ordinary Python objects, so
-loading one from JSON, YAML or a database is a loader you write, and a loaded
-spec is validated exactly like a hand-written one.
+A spec can also be written as mappings and lists, such as a JSON file holds, and
+a loaded spec is validated exactly like a hand-written one. The format is under
+[A model and a workbook as plain data](#a-model-and-a-workbook-as-plain-data).
 
 ## The spec format
 
@@ -507,6 +507,226 @@ year — so a rollup that stops balancing is named with the period it broke in.
 checked = books.verify_periods(results)
 checked["2026-Q1"]
 ```
+
+## A model and a workbook as plain data
+
+A `Model` is one statement with the balances it carries, the rollups its inputs
+state and the checks it must pass. A `Workbook` is several models over one
+timeline, and the checks that tie their statements together. Both can be written
+as mappings, lists, strings and numbers — what `json.load` returns, or any other
+parser that yields the same shapes.
+
+| Load | Dump | Between plain data and |
+| --- | --- | --- |
+| `load_statement` | `dump_statement` | a `Statement` |
+| `load_model` | `dump_model` | a `Model` |
+| `load_workbook` | `dump_workbook` | a `Workbook` |
+
+Each mapping has a closed set of keys:
+
+| Mapping | Required | Optional |
+| --- | --- | --- |
+| statement | `id`, `label`, `children` | `rounding` |
+| child of kind `block` | `kind`, `id`, `label`, `children` | — |
+| child of kind `input` | `kind`, `id`, `label` | `rounding`, `unit` |
+| child of kind `computed` | `kind`, `id`, `label`, `formula` | `rounding` |
+| rounding | `digits` | `mode` |
+| model | `statement` | `carries`, `rollups`, `checks` |
+| carry | `opening`, `closing` | `movement` |
+| check | `id`, `label`, `left`, `right` | `tolerance` |
+| workbook | `models` | `checks` |
+
+`children`, `carries`, `checks` and `models` are lists. `rollups` maps a line id
+to the name of its rollup, such as `"last"`. `digits` is an integer, and `mode` is
+a string named like the constants of the `decimal` module, so
+`{"digits": 0, "mode": "ROUND_DOWN"}` drops the fraction; without a mode the
+rounding is `ROUND_HALF_UP`. A `tolerance` may be a number or a string.
+
+This is a whole model, kept in `cash_flow.json`:
+
+```json
+{
+  "statement": {
+    "id": "cash_flow",
+    "label": "Cash flow",
+    "rounding": {"digits": 2},
+    "children": [
+      {"kind": "input", "id": "opening_cash", "label": "Opening cash"},
+      {
+        "kind": "block",
+        "id": "movements",
+        "label": "Movements",
+        "children": [
+          {"kind": "input", "id": "receipts", "label": "Receipts", "unit": "USD"},
+          {"kind": "input", "id": "payments", "label": "Payments", "unit": "USD"},
+          {
+            "kind": "computed",
+            "id": "net_cash_flow",
+            "label": "Net cash flow",
+            "formula": "receipts - payments"
+          }
+        ]
+      },
+      {
+        "kind": "computed",
+        "id": "closing_cash",
+        "label": "Closing cash",
+        "formula": "opening_cash + net_cash_flow"
+      }
+    ]
+  },
+  "carries": [
+    {
+      "opening": "opening_cash",
+      "closing": "closing_cash",
+      "movement": "net_cash_flow"
+    }
+  ],
+  "checks": [
+    {
+      "id": "cash_adds_up",
+      "label": "Cash adds up",
+      "left": "closing_cash - opening_cash",
+      "right": "net_cash_flow"
+    }
+  ]
+}
+```
+
+Loaded, it runs over a `Timeline` and verifies its own checks:
+
+```python
+import json
+from decimal import Decimal
+from finmodel import Timeline, dump_model, load_model
+
+with open("cash_flow.json", encoding="utf-8") as file:
+    data = json.load(file)
+
+model = load_model(data)
+
+timeline = Timeline(2026)
+months = {
+    month.id: {"receipts": Decimal(100 * n), "payments": Decimal("40")}
+    for n, month in enumerate(timeline.months, start=1)
+}
+results = model.run(timeline, months, opening={"opening_cash": Decimal("1000")})
+
+results.amount("2026-Q1", "net_cash_flow")
+# Decimal('480.00')
+results.amount("2026", "closing_cash")
+# Decimal('8320.00')
+print(model.verify(results)["2026"][0])
+# Cash adds up: closing_cash - opening_cash 7320.00 vs net_cash_flow 7320.00 (holds)
+
+dump_model(model) == data
+# True
+```
+
+A dump holds only what the spec states. A `mode` of `ROUND_HALF_UP`, a zero
+`tolerance` and an empty list are defaults, so they are left out even when the
+loaded data spelled them, and any other tolerance is written as a string.
+
+A workbook lists models in that same format. Line ids are flat across it, so a
+check between two statements names two lines and nothing else. Values and
+opening balances are keyed by statement id, and `Workbook.run` returns a
+`Report` that finds a line whichever statement states it:
+
+```python
+from finmodel import dump_workbook, load_workbook
+
+sheet = {
+    "statement": {
+        "id": "balance_sheet",
+        "label": "Balance sheet",
+        "rounding": {"digits": 2},
+        "children": [
+            {"kind": "input", "id": "cash", "label": "Cash"},
+            {"kind": "input", "id": "equity", "label": "Equity"},
+        ],
+    },
+    "rollups": {"cash": "last", "equity": "last"},
+    "checks": [
+        {
+            "id": "sheet_balances",
+            "label": "Sheet balances",
+            "left": "cash",
+            "right": "equity",
+        }
+    ],
+}
+book = {
+    "models": [data, sheet],
+    "checks": [
+        {
+            "id": "cash_reconciles",
+            "label": "Cash reconciles",
+            "left": "cash",
+            "right": "closing_cash",
+        }
+    ],
+}
+
+books = load_workbook(book)
+
+closings = {month.id: results.amount(month, "closing_cash") for month in timeline.months}
+report = books.run(
+    timeline,
+    {
+        "cash_flow": months,
+        "balance_sheet": {
+            month: {"cash": closing, "equity": closing}
+            for month, closing in closings.items()
+        },
+    },
+    opening={"cash_flow": {"opening_cash": Decimal("1000")}},
+)
+
+report.amount("2026-Q1", "closing_cash")
+# Decimal('1480.00')
+report.amount("2026", "cash")
+# Decimal('8320.00')
+
+checked = report.verify()
+[result.check.id for result in checked["2026"]]
+# ['cash_adds_up', 'sheet_balances', 'cash_reconciles']
+
+dump_workbook(books) == book
+# True
+```
+
+`Report.verify` runs the checks of every model and then those of the workbook,
+over every period, and refuses with a `CheckError` naming the period that broke;
+`Report.check` reports the same results without refusing. Leaving a statement out
+of the values is a `SpecError` too:
+`no values for balance_sheet`.
+
+An unknown key is refused in the mapping it appears in, so a misspelled option is
+never silently ignored. What loading refuses, and the `SpecError` it refuses with:
+
+| The data says | The error reads |
+| --- | --- |
+| a key a statement does not have | `unknown keys in statement 'cash_flow': 'currency'` |
+| a key of another kind of child | `unknown keys in input line 'receipts': 'formula'` |
+| a key a rounding does not have | `unknown keys in rounding of statement 'cash_flow': 'places'` |
+| a key a model does not have | `unknown keys in model: 'opening'` |
+| a key a workbook does not have | `unknown keys in workbook: 'statements'` |
+| no children | `statement 'cash_flow' must state its children` |
+| a kind that is not one of the three | `child 0 of statement 'cash_flow' must state a kind of 'block', 'input' or 'computed', got 'line'` |
+| a computed line without a formula | `computed line 'net_cash_flow' must have a string 'formula', got None` |
+| digits that are not an integer | `rounding of statement 'cash_flow' must state integer digits, got '2'` |
+| a model without a statement | `a model must state its statement` |
+| a workbook without models | `a workbook must state its models` |
+| an empty list of models | `a workbook must hold at least one model` |
+| two statements with one id | `duplicate statement id 'cash_flow'` |
+| one line in two statements | `line 'receipts' is stated by both 'cash_flow' and 'balance_sheet'` |
+| a workbook check that reads nothing | `check 'cash_reconciles' references unknown line 'goodwill'` |
+| blocks nested past the bound | `block 'b64' nests deeper than 64 levels` |
+
+Nesting is bounded by `finmodel.loader.MAX_NESTING`, which is 64. The children of
+a statement are the first level, the children of a block among them the second,
+and a block on the 64th level is refused instead of exhausting the interpreter
+stack.
 
 ## One table, two writers
 
